@@ -1,0 +1,78 @@
+body { margin: 0; }
+
+.auth-screen {
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  min-height: 100svh;
+  padding: 24px 20px calc(16vh + 24px);
+  padding-bottom: calc(16svh + 24px);
+  background: radial-gradient(ellipse at 50% 40%, #fff 10%, #f7f9f9 72%);
+  color: #263b50;
+  font: 400 14px/1.5 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  text-align: center;
+  -webkit-font-smoothing: antialiased;
+}
+
+.auth-screen[hidden], .auth-screen [hidden] { display: none; }
+.auth-content { display: grid; justify-items: center; }
+.auth-mark {
+  display: grid;
+  place-items: center;
+  width: 76px;
+  height: 76px;
+  border: 1px solid #dce5e5;
+  border-radius: 23px;
+  background: linear-gradient(150deg, #fff 20%, #f2f6f5);
+  box-shadow: 0 6px 18px -8px #223e502b, inset 0 0 0 2px #fff;
+}
+.auth-mark img { display: block; }
+.auth-content h1 {
+  margin: 20px 0 8px;
+  font: 600 22px/1.4 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.auth-content h1 span { margin-right: 3px; font-weight: 700; letter-spacing: .035em; }
+.auth-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  color: #586b75;
+}
+.auth-spinner {
+  box-sizing: border-box;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid #d6e3e2;
+  border-top-color: #537e7b;
+  border-radius: 50%;
+  animation: auth-spin .85s linear infinite;
+}
+@keyframes auth-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .auth-spinner { animation: none; } }
+
+.auth-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+.auth-actions > :is(a, button) {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  margin-top: 22px;
+  padding: 9px 18px;
+  border: 1px solid #263b50;
+  border-radius: 9px;
+  color: #fff;
+  background: #263b50;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+.auth-actions > :is(a, button):hover { background: #344f64; }
+.auth-actions #auth-demo { border-color: #b9cbca; background: #fff; color: #365856; }
+.auth-actions #auth-demo:hover { background: #edf4f3; }
+.auth-actions > :focus-visible { outline: 2px solid #426f70; outline-offset: 3px; }

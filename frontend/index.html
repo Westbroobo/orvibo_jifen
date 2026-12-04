@@ -3,11 +3,27 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#F5F6F8" />
-    <link rel="icon" type="image/svg+xml" href="/logo.svg" />
-    <title>ORVIBO_员工积分系统</title>
+    <meta name="theme-color" content="#f7f9f9" />
+    <link rel="icon" type="image/svg+xml" sizes="any" href="/logo.svg?v=badge" />
+    <link rel="stylesheet" href="/src/auth.css" />
+    <title>ORVIBO 员工积分系统</title>
   </head>
   <body>
+    <main class="auth-screen" id="auth-screen" aria-labelledby="auth-title">
+      <div class="auth-content">
+        <div class="auth-mark"><img src="/logo.svg?v=badge" width="52" height="52" alt="" /></div>
+        <h1 id="auth-title"><span>ORVIBO</span> 员工积分系统</h1>
+        <p class="auth-status" role="status">
+          <span class="auth-spinner" id="auth-spinner" aria-hidden="true"></span>
+          <span id="auth-message">正在检查登录状态</span>
+        </p>
+        <div class="auth-actions">
+          <a id="auth-login" href="/api/auth/login" hidden>使用飞书账号授权</a>
+          <button id="auth-reload" type="button" hidden>重新加载</button>
+          <button id="auth-demo" type="button" hidden>进入本地演示</button>
+        </div>
+      </div>
+    </main>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

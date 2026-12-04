@@ -18,11 +18,11 @@ import AccessDenied from './components/AccessDenied.vue'
 import OperationManual from './components/OperationManual.vue'
 
 const TableSyncPanel = defineAsyncComponent(() => import('./components/TableSyncPanel.vue'))
-const logoUrl = '/logo.svg'
+const props = defineProps<{ initialUser: User }>()
+const emit = defineEmits<{ ready: []; sessionEnd: [error?: unknown] }>()
+const logoUrl = '/logo.svg?v=badge'
 const user = ref<User | null>(null)
 const ready = ref(false)
-const redirectingToFeishu = ref(false)
-const demoAvailable = ref(false)
 const page = ref<'console' | 'lists' | 'history' | 'ledger' | 'admin' | 'table-sync' | 'guide' | 'no-access'>('console')
 const directory = ref<Directory>({ people: [], departments: [], last_sync_at: null, last_sync_error: null, sync_requested: false })
 const totals = ref<Record<string, number>>({})
@@ -118,9 +118,11 @@ function allowedPage(value: typeof page.value) {
     value === 'console' && can('adjustments.write') || value === 'history' && can('history.read') || value === 'ledger' && can('ledgers.read'))
 }
 async function refreshIdentity(signal?: AbortSignal) {
-  const previous = user.value
   const current = await api<User>('/auth/me', 'GET', undefined, signal)
-  if (signal?.aborted) return
+  if (!signal?.aborted && user.value) applyIdentity(current)
+}
+function applyIdentity(current: User) {
+  const previous = user.value
   user.value = current; setCsrf(current.csrf_token)
   if (previous && JSON.stringify([previous.role, previous.permissions, previous.history_scope, previous.ledger_scope, previous.ledger_department_ids, previous.status, previous.can_access_system]) !== JSON.stringify([current.role, current.permissions, current.history_scope, current.ledger_scope, current.ledger_department_ids, current.status, current.can_access_system])) {
     invalidatePreview(); recallConfirmation.value = null
@@ -137,8 +139,13 @@ async function refreshIdentity(signal?: AbortSignal) {
   if (!allowedPage(page.value)) page.value = defaultPage()
 }
 let permissionRefresh: Promise<void> | undefined
+function leaveWorkspace(error?: unknown) {
+  if (!user.value) return
+  invalidatePreview(); user.value = null; setCsrf(''); closeDetail()
+  emit('sessionEnd', error)
+}
 function permissionsDenied() {
-  if (!permissionRefresh) permissionRefresh = refreshIdentity().catch(() => { invalidatePreview(); user.value = null; setCsrf(''); closeDetail() }).finally(() => { permissionRefresh = undefined })
+  if (!permissionRefresh) permissionRefresh = refreshIdentity().catch(leaveWorkspace).finally(() => { permissionRefresh = undefined })
 }
 async function permissionsChanged() { await switchPage(page.value) }
 const delta = computed(() => operation.value === 'plus' ? points.value : -points.value)
@@ -258,31 +265,30 @@ function refreshCancellationBalances(changed = false) {
   }
   return cancellationBalanceRefresh
 }
-async function initialize() {
+async function initialize(initialUser?: User) {
   try {
-    const config = await api<{ demo_mode: boolean }>('/public-config'); demoAvailable.value = config.demo_mode
-    await refreshIdentity()
+    if (initialUser) applyIdentity(initialUser)
+    else await refreshIdentity()
     if (authorized.value) {
       await refresh()
       if (page.value === 'history') await loadHistory()
     }
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) {
-      invalidatePreview(); user.value = null; setCsrf('')
-      if (!demoAvailable.value && !new URLSearchParams(location.search).has('login_error')) {
-        redirectingToFeishu.value = true
-        location.replace('/api/auth/login')
-        return
-      }
-    } else error.value = e instanceof Error ? e.message : '加载失败'
+      leaveWorkspace(e)
+      return
+    }
+    error.value = e instanceof Error ? e.message : '加载失败'
   }
-  ready.value = true
+  if (!ready.value && user.value) {
+    ready.value = true
+    emit('ready')
+  }
 }
-onMounted(async () => {
+onMounted(() => {
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('permissions-denied', permissionsDenied)
-  if (new URLSearchParams(location.search).has('login_error')) error.value = '飞书授权未完成，请重新登录'
-  await initialize()
+  void initialize(props.initialUser)
   timer = setInterval(() => {
     clock.value = Date.now()
     if (!document.hidden && !busy.value && !recallConfirmation.value) {
@@ -446,7 +452,7 @@ async function switchPage(value: typeof page.value) {
   }
 }
 
-async function logout() { await action(async () => { await api('/auth/logout', 'POST'); invalidatePreview(); user.value = null; closeDetail(); setCsrf('') }) }
+async function logout() { await action(async () => { await api('/auth/logout', 'POST'); leaveWorkspace() }) }
 async function retry(id: string) { await action(async () => { await api(`/deliveries/${id}/retry`, 'POST'); await loadDetail(detail.value!.id, detail.value!.page); if (page.value === 'history') await loadHistory() }) }
 function changeHistoryPage(value: number) { historyPage.value = value; void switchPage('history') }
 function askBatchRecall(item: HistoryItem | BatchDetail) {
@@ -467,7 +473,7 @@ async function confirmRecall() {
 </script>
 
 <template>
-  <div class="page" :class="{ 'access-denied-layout': ready && user && !authorized, 'permissions-layout': authorized && page === 'admin', 'history-layout': authorized && (page === 'history' || page === 'ledger'), 'manual-layout': authorized && page === 'guide' }" :inert="rangeDialog || !!detail || confirmation || !!recallConfirmation">
+  <div v-if="ready && user" class="page" :class="{ 'access-denied-layout': !authorized, 'permissions-layout': authorized && page === 'admin', 'history-layout': authorized && (page === 'history' || page === 'ledger'), 'manual-layout': authorized && page === 'guide' }" :inert="rangeDialog || !!detail || confirmation || !!recallConfirmation">
     <header class="topbar">
       <a class="brand" href="/"><img class="brand-logo" :src="logoUrl" alt="" width="30" height="30"><span>ORVIBO_员工积分系统</span></a>
       <div v-if="user" class="topbar-right">
@@ -484,9 +490,7 @@ async function confirmRecall() {
     <div v-if="error" class="feedback error" role="alert">{{ error }}<button type="button" aria-label="关闭提示" @click="error = ''">×</button></div>
     <div v-if="notice" ref="noticeBar" class="feedback success" role="status" @mouseenter="pauseNotice" @mouseleave="resumeNotice">{{ notice }}<button type="button" aria-label="关闭提示" @click="notice = ''">×</button></div>
     <div v-if="user?.demo_mode" class="demo-banner">本地演示 · 使用虚拟人员，通知仅模拟发送</div>
-    <section v-if="!ready" class="panel login-panel"><h1>{{ redirectingToFeishu ? '正在前往飞书授权…' : '正在加载员工积分系统' }}</h1></section>
-    <section v-else-if="!user" class="panel login-panel"><h1>{{ error ? '暂时无法进入系统' : '已退出登录' }}</h1><p v-if="!error">需要继续使用时，请授权飞书账号。</p><a class="primary-button" href="/api/auth/login">{{ error ? '重新授权飞书账号' : '使用飞书账号授权' }}</a><button v-if="demoAvailable" type="button" :disabled="busy" @click="action(async () => { await api('/auth/demo', 'POST'); await initialize() })">进入本地演示</button></section>
-    <AccessDenied v-else-if="!authorized" :checking="busy" @check="action(initialize)" />
+    <AccessDenied v-if="!authorized" :checking="busy" @check="action(initialize)" />
     <template v-else>
       <div class="workspace">
       <nav class="navigation" aria-label="功能导航">

@@ -1,7 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <title>ORVIBO 员工积分系统</title>
-  <path d="m35 28 21 12c2 1.2 2 3 0 4L35 56c-1.9 1.1-4.1 1.1-6 0L8 44c-2-1-2-2.8 0-4l21-12c1.9-1.1 4.1-1.1 6 0Z" fill="#263B50"/>
-  <path d="M26 44h12" stroke="#EDF3F4" stroke-width="3.5" stroke-linecap="round"/>
-  <path d="m35 8 21 12c2 1.2 2 3 0 4L35 36c-1.9 1.1-4.1 1.1-6 0L8 24c-2-1-2-2.8 0-4L29 8c1.9-1.1 4.1-1.1 6 0Z" fill="#789C9A"/>
-  <path d="M32 16v12M26 22h12" stroke="#FFFFFF" stroke-width="3.5" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="员工工牌">
+  <path fill="#263B50" d="M17 13h30q6 0 6 6v32q0 6-6 6H17q-6 0-6-6V19q0-6 6-6Z"/>
+  <path fill="#82A8A4" d="M27 4h10q2 0 2 2v10H25V6q0-2 2-2Z"/>
+  <path fill="#F5F8F7" d="M32 23a6 6 0 1 1 0 12 6 6 0 1 1 0-12Zm-12 25c0-6 5-10 12-10s12 4 12 10Z"/>
 </svg>

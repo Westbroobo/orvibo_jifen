@@ -92,7 +92,6 @@ async function mount(t) {
   let currentUser = user, identityReads = 0, balanceReads = 0, historyItems = [], detailChanges = {}
   globalThis.fetch = (url, options) => {
     const path = url.split('?')[0]
-    if (path === '/api/public-config') return Promise.resolve(reply({ demo_mode: true }))
     if (path === '/api/auth/me') { identityReads++; return Promise.resolve(reply(currentUser)) }
     if (path === '/api/directory') return Promise.resolve(reply({ people, departments: [], last_sync_at: null, last_sync_error: null, sync_requested: false }))
     if (path === '/api/balances') { balanceReads++; return balanceResponses.shift()?.promise ?? Promise.resolve(reply({ month: '2026-11', totals: { p1: 60 }, versions: { p1: 0 } })) }
@@ -125,7 +124,8 @@ async function mount(t) {
     if (path === '/api/auth/logout') return Promise.resolve(reply({ ok: true }))
     throw new Error(`Unexpected test request ${url}`)
   }
-  const root = new Element('root'), app = renderer.createApp(App)
+  const sessionEnd = t.mock.fn()
+  const root = new Element('root'), app = renderer.createApp(App, { initialUser: user, onSessionEnd: sessionEnd })
   app.config.warnHandler = message => { throw new Error(message) }
   app.mount(root)
   t.after(async () => { dialogs.forEach(dialog => dialog.unmount()); app.unmount(); await settle(); for (const [key, value] of old) { if (value === undefined) delete globalThis[key]; else globalThis[key] = value } })
@@ -153,7 +153,7 @@ async function mount(t) {
     dialog.mount(root); dialogs.push(dialog)
     return root
   }
-  return { root, find, component, fieldset, reason, input, advance, previews, commits, complete, app, detailRequests, retryRequests, mountDialog,
+  return { root, find, component, fieldset, reason, input, advance, previews, commits, complete, app, detailRequests, retryRequests, mountDialog, sessionEnd,
     holdDetail: () => { const pending = deferred(); detailResponses.push(pending); return pending },
     holdBalances: () => { const pending = deferred(); balanceResponses.push(pending); return pending },
     setDetail: changes => { detailChanges = changes }, setHistory: items => { historyItems = items }, get balanceReads() { return balanceReads },
@@ -305,7 +305,7 @@ test('preview permission denial refreshes identity and prevents late results res
   await h.input('权限撤销时的请求'); await h.advance(600)
   h.setUser({ role: 'none', permissions: [], can_access_system: false })
   h.previews[1].resolve(reply({ detail: '无积分操作权限' }, 403)); await settle()
-  assert.equal(h.identityReads, 2)
+  assert.equal(h.identityReads, 1)
   assert.equal(old.signal.aborted, true)
   assert.equal(h.component('AccessDenied').props['data-component'], 'AccessDenied')
   await h.complete(old); await h.advance(2000)
@@ -346,7 +346,8 @@ test('logging out cancels pending preview and prevents a late response restoring
   assert.equal(h.previews[0].signal.aborted, true)
   await h.complete(h.previews[0]); await h.advance(2000)
   assert.equal(nodes(h.root).some(node => node.props['data-component'] === 'CardPreview'), false)
-  assert.equal(text(h.root).includes('已退出登录'), true)
+  assert.equal(h.sessionEnd.mock.callCount(), 1)
+  assert.equal(h.sessionEnd.mock.calls[0].arguments[0], undefined)
 })
 
 test('an expired preview cannot be confirmed for submission', async t => {
