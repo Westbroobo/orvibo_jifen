@@ -77,7 +77,7 @@ const settle = async () => { for (let index = 0; index < 10; index++) { await Pr
 const nodes = root => [root, ...root.children.flatMap(nodes)]
 const text = node => node.text + node.children.map(text).join('')
 
-async function mount(t) {
+async function mount(t, initialUser = user) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_795_000_000_000 })
   const old = new Map(['window', 'document', 'location', 'HTMLElement', 'requestAnimationFrame', 'cancelAnimationFrame', 'fetch'].map(key => [key, globalThis[key]]))
   const body = new Element('body')
@@ -89,8 +89,10 @@ async function mount(t) {
   globalThis.cancelAnimationFrame = clearTimeout
   const previews = [], commits = [], detailRequests = [], retryRequests = [], dialogs = []
   const detailResponses = [], balanceResponses = []
-  let currentUser = user, identityReads = 0, balanceReads = 0, historyItems = [], detailChanges = {}
+  let currentUser = initialUser, identityReads = 0, balanceReads = 0, historyItems = [], detailChanges = {}
+  const requests = []
   globalThis.fetch = (url, options) => {
+    requests.push(url)
     const path = url.split('?')[0]
     if (path === '/api/auth/me') { identityReads++; return Promise.resolve(reply(currentUser)) }
     if (path === '/api/directory') return Promise.resolve(reply({ people, departments: [], last_sync_at: null, last_sync_error: null, sync_requested: false }))
@@ -125,7 +127,7 @@ async function mount(t) {
     throw new Error(`Unexpected test request ${url}`)
   }
   const sessionEnd = t.mock.fn()
-  const root = new Element('root'), app = renderer.createApp(App, { initialUser: user, onSessionEnd: sessionEnd })
+  const root = new Element('root'), app = renderer.createApp(App, { initialUser, onSessionEnd: sessionEnd })
   app.config.warnHandler = message => { throw new Error(message) }
   app.mount(root)
   t.after(async () => { dialogs.forEach(dialog => dialog.unmount()); app.unmount(); await settle(); for (const [key, value] of old) { if (value === undefined) delete globalThis[key]; else globalThis[key] = value } })
@@ -136,10 +138,12 @@ async function mount(t) {
   const reason = () => find(node => node.props.id === 'reason')
   const input = async value => { reason().value = value; reason().dispatchEvent(new Event('input')); await settle() }
   const advance = async ms => { t.mock.timers.tick(ms); await settle() }
-  component('PersonMultiSelect').props['onUpdate:modelValue'](['p1'])
-  component('RecipientPresetSelect').props['onUpdate:modelValue']('preset')
-  component('RecipientPresetSelect').props.onChange()
-  await settle(); await advance(150)
+  if (initialUser.permissions.includes('adjustments.write')) {
+    component('PersonMultiSelect').props['onUpdate:modelValue'](['p1'])
+    component('RecipientPresetSelect').props['onUpdate:modelValue']('preset')
+    component('RecipientPresetSelect').props.onChange()
+    await settle(); await advance(150)
+  }
   const complete = async (pending, overrides = {}) => {
     const body = pending.body
     const delta = body.operation === 'plus' ? body.points : -body.points
@@ -153,7 +157,7 @@ async function mount(t) {
     dialog.mount(root); dialogs.push(dialog)
     return root
   }
-  return { root, find, component, fieldset, reason, input, advance, previews, commits, complete, app, detailRequests, retryRequests, mountDialog, sessionEnd,
+  return { root, find, component, fieldset, reason, input, advance, previews, commits, complete, app, detailRequests, retryRequests, mountDialog, sessionEnd, requests,
     holdDetail: () => { const pending = deferred(); detailResponses.push(pending); return pending },
     holdBalances: () => { const pending = deferred(); balanceResponses.push(pending); return pending },
     setDetail: changes => { detailChanges = changes }, setHistory: items => { historyItems = items }, get balanceReads() { return balanceReads },
@@ -402,6 +406,58 @@ test('failed-result shortcut, pagination, refresh and retry preserve the server 
   h.component('BatchResultDialog').props.onClose(); await settle()
   await h.component('SendingHistory').props.onDetail('batch-2'); await settle()
   assert.deepEqual(h.detailRequests.at(-1), { id: 'batch-2', filter: 'all', page: 1 })
+})
+
+test('history as the initial workspace only reads the first history page', async t => {
+  const h = await mount(t, { ...user, permissions: ['history.read'] })
+  assert.equal(h.component('SendingHistory').props.page, 1)
+  assert.deepEqual(h.requests, ['/api/adjustments?page=1'])
+})
+
+test('history navigation checks identity in parallel and keeps rows paired with the successful page', async t => {
+  const h = await mount(t)
+  const original = globalThis.fetch, reads = [], identities = []
+  globalThis.fetch = (url, options) => {
+    const pending = deferred()
+    if (url === '/api/auth/me') identities.push(pending)
+    else if (url.startsWith('/api/adjustments?page=')) reads.push(pending)
+    else return original(url, options)
+    return pending.promise
+  }
+  const result = (id, page) => reply({ items: [{ id }], total: 41, page })
+  const table = () => h.component('SendingHistory').props
+  const entering = h.find(node => node.tag === 'button' && text(node) === '发送记录').props.onClick()
+  assert.equal(identities.length, 1)
+  assert.equal(reads.length, 1)
+  reads[0].resolve(result('stale-scope', 1)); await settle()
+  assert.deepEqual(table().items, [])
+  identities[0].resolve(reply({ ...user, history_scope: 'all' })); await settle()
+  assert.deepEqual(table().items, [])
+  reads[1].resolve(result('first', 1)); await entering; await settle()
+  const failed = table().onChangePage(2)
+  reads[2].resolve(reply({ detail: '暂时无法加载' }, 503)); await failed; await settle()
+  assert.equal(table().page, 1)
+  assert.equal(table().items[0].id, 'first')
+  const late = table().onRefresh()
+  const next = table().onChangePage(2)
+  reads[4].resolve(result('second', 2)); await next; await settle()
+  reads[3].resolve(result('old', 1)); await late; await settle()
+  assert.equal(table().page, 2)
+  assert.equal(table().items[0].id, 'second')
+  assert.equal(identities.length, 1)
+  const revoked = table().onRefresh()
+  reads[5].resolve(reply({ detail: '权限已收回' }, 403)); await settle()
+  assert.deepEqual(table().items, [])
+  identities[1].resolve(reply({ ...user, permissions: [], can_access_system: false }))
+  await revoked; await settle()
+  assert.ok(h.component('AccessDenied'))
+})
+
+test('an expired history session leaves the workspace even during a page refresh', async t => {
+  const h = await mount(t, { ...user, permissions: ['history.read'] })
+  globalThis.fetch = async () => reply({ detail: '请先登录' }, 401)
+  await h.component('SendingHistory').props.onRefresh(); await settle()
+  assert.equal(h.sessionEnd.mock.calls[0].arguments[0].status, 401)
 })
 
 test('result dialog shows global status counts, filtered pagination and retry actions', async t => {

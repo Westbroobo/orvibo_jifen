@@ -126,7 +126,7 @@ function applyIdentity(current: User) {
   user.value = current; setCsrf(current.csrf_token)
   if (previous && JSON.stringify([previous.role, previous.permissions, previous.history_scope, previous.ledger_scope, previous.ledger_department_ids, previous.status, previous.can_access_system]) !== JSON.stringify([current.role, current.permissions, current.history_scope, current.ledger_scope, current.ledger_department_ids, current.status, current.can_access_system])) {
     invalidatePreview(); recallConfirmation.value = null
-    history.value = []; historyTotal.value = 0; ++historySequence; closeDetail(); totals.value = {}
+    history.value = []; historyTotal.value = 0; historyPage.value = 1; ++historySequence; loadingHistory.value = false; closeDetail(); totals.value = {}
   }
   if (!authorized.value) {
     clearTimeout(resolveTimer); ++resolveSequence; invalidatePreview()
@@ -146,6 +146,7 @@ function leaveWorkspace(error?: unknown) {
 }
 function permissionsDenied() {
   if (!permissionRefresh) permissionRefresh = refreshIdentity().catch(leaveWorkspace).finally(() => { permissionRefresh = undefined })
+  return permissionRefresh
 }
 async function permissionsChanged() { await switchPage(page.value) }
 const delta = computed(() => operation.value === 'plus' ? points.value : -points.value)
@@ -270,8 +271,8 @@ async function initialize(initialUser?: User) {
     if (initialUser) applyIdentity(initialUser)
     else await refreshIdentity()
     if (authorized.value) {
-      await refresh()
       if (page.value === 'history') await loadHistory()
+      else await refresh()
     }
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) {
@@ -294,7 +295,7 @@ onMounted(() => {
     if (!document.hidden && !busy.value && !recallConfirmation.value) {
       if (cancellationBalanceVersion !== refreshedCancellationBalanceVersion) void refreshCancellationBalances().catch(() => {})
       if (detail.value && (detail.value.statuses.pending || detail.value.statuses.sending || detail.value.recall_statuses?.pending || detail.value.recall_statuses?.recalling)) void loadDetail(detail.value.id, detail.value.page, true).catch(() => {})
-      if (page.value === 'history' && !loadingHistory.value && history.value.some(item => item.recall_statuses?.pending || item.recall_statuses?.recalling)) void loadHistory().catch(() => {})
+      if (page.value === 'history' && !loadingPage.value && !loadingHistory.value && history.value.some(item => item.recall_statuses?.pending || item.recall_statuses?.recalling)) void loadHistory().catch(() => {})
     }
   }, 3000)
 })
@@ -404,15 +405,40 @@ function applyRange() {
   presetId.value = ''; recipients.value = JSON.parse(JSON.stringify(rangeDraft.value)); rangeDialog.value = false
 }
 function clearRecipientRange() { presetId.value = ''; recipients.value = unionSelection() }
-async function loadHistory(signal?: AbortSignal) {
+type HistoryPage = { items: HistoryItem[]; total: number; page: number }
+function fetchHistory(selectedPage: number, signal?: AbortSignal) {
+  // The active list request clears protected rows before refreshing permissions itself.
+  return api<HistoryPage>('/adjustments?page=' + selectedPage, 'GET', undefined, signal, { notifyOnForbidden: false })
+}
+async function loadHistory(selectedPage = historyPage.value, signal?: AbortSignal, verifyIdentity = false): Promise<void> {
   const sequence = ++historySequence
   loadingHistory.value = true
   try {
-    const result = await api<{ items: HistoryItem[]; total: number }>('/adjustments?page=' + historyPage.value, 'GET', undefined, signal)
+    const [result, identity] = await Promise.all([fetchHistory(selectedPage, signal),
+      verifyIdentity ? api<User>('/auth/me', 'GET', undefined, signal) : null])
     if (signal?.aborted || sequence !== historySequence) return
+    if (identity) {
+      applyIdentity(identity)
+      if (!allowedPage('history')) return
+      // A result started under the previous grant must never be shown under a new grant.
+      if (sequence !== historySequence) return await loadHistory(1, signal)
+    }
+    const lastPage = Math.max(1, Math.ceil(result.total / 20))
+    if (selectedPage > lastPage) {
+      history.value = []; historyTotal.value = result.total
+      if (result.total) return await loadHistory(lastPage, signal)
+    }
     const cancelled = result.items.some(item => history.value.some(previous => previous.id === item.id && previous.cancelled_scores !== item.cancelled_scores))
-    history.value = result.items; historyTotal.value = result.total
+    history.value = result.items; historyTotal.value = result.total; historyPage.value = Math.min(result.page, lastPage)
     if (cancelled) await refreshCancellationBalances(true)
+  } catch (e) {
+    if (signal?.aborted || sequence !== historySequence) return
+    if (e instanceof ApiError && e.status === 401) leaveWorkspace(e)
+    else if (e instanceof ApiError && e.status === 403) {
+      history.value = []; historyTotal.value = 0; historyPage.value = 1
+      recallConfirmation.value = null; closeDetail()
+      await permissionsDenied()
+    } else throw e
   } finally { if (sequence === historySequence) loadingHistory.value = false }
 }
 async function loadDetail(id: string, selectedPage = 1, polling = false, deliveryStatus: DeliveryStatusFilter = detail.value?.id === id ? detail.value.delivery_status : 'all') {
@@ -428,11 +454,14 @@ async function loadDetail(id: string, selectedPage = 1, polling = false, deliver
     detail.value = result
     if (cancelled) await refreshCancellationBalances(true)
   } catch (e) {
-    if (!request.signal.aborted) throw e
+    if (!request.signal.aborted) {
+      if (e instanceof ApiError && e.status === 401) leaveWorkspace(e)
+      else throw e
+    }
   } finally { if (detailRequest === request) detailRequest = undefined }
 }
 function closeDetail() { ++detailSequence; detailRequest?.abort(); detailRequest = undefined; detail.value = null }
-async function switchPage(value: typeof page.value) {
+async function switchPage(value: typeof page.value, selectedPage = historyPage.value) {
   if (busy.value) return
   cancelPageLoad()
   cancelPreview()
@@ -440,10 +469,20 @@ async function switchPage(value: typeof page.value) {
   const request = new AbortController()
   pageRequest = request; loadingPage.value = true
   try {
+    if (value === 'history' && allowedPage('history')) {
+      const entering = page.value !== 'history'
+      if (entering) {
+        history.value = []; historyTotal.value = 0
+        page.value = 'history'
+      }
+      await loadHistory(selectedPage, request.signal, entering)
+      if (!request.signal.aborted && page.value === 'console') await refresh(request.signal)
+      return
+    }
     await refreshIdentity(request.signal)
     if (request.signal.aborted) return
     page.value = allowedPage(value) ? value : defaultPage()
-    if (page.value === 'history') await loadHistory(request.signal)
+    if (page.value === 'history') await loadHistory(1, request.signal)
     else if (page.value !== 'ledger' && page.value !== 'guide' && page.value !== 'table-sync') await refresh(request.signal)
   } catch (e) {
     if (!request.signal.aborted) { error.value = e instanceof Error ? e.message : '加载失败'; request.abort() }
@@ -454,7 +493,6 @@ async function switchPage(value: typeof page.value) {
 
 async function logout() { await action(async () => { await api('/auth/logout', 'POST'); leaveWorkspace() }) }
 async function retry(id: string) { await action(async () => { await api(`/deliveries/${id}/retry`, 'POST'); await loadDetail(detail.value!.id, detail.value!.page); if (page.value === 'history') await loadHistory() }) }
-function changeHistoryPage(value: number) { historyPage.value = value; void switchPage('history') }
 function askBatchRecall(item: HistoryItem | BatchDetail) {
   const names = 'names' in item ? item.names : item.snapshot.rows.map(row => row.person.name)
   recallConfirmation.value = { batchId: item.id, count: item.recall_available, names: names.join('、') }
@@ -561,7 +599,7 @@ async function confirmRecall() {
         </div>
       </main>
       <RecipientLists v-else-if="page === 'lists'" :presets="presets" :directory="directory" :user="user" :loading="loadingPage" @working="busy = $event" @saved="savedPreset" @deleted="deletedPreset" />
-      <SendingHistory v-else-if="page === 'history'" :items="history" :total="historyTotal" :page="historyPage" :loading="loadingHistory" :busy="busy" @refresh="switchPage('history')" @change-page="changeHistoryPage" @detail="action(() => loadDetail($event))" @failed="action(() => loadDetail($event, 1, false, 'failed'))" @recall="askBatchRecall" />
+      <SendingHistory v-else-if="page === 'history'" :items="history" :total="historyTotal" :page="historyPage" :loading="loadingHistory" :busy="busy" @refresh="switchPage('history')" @change-page="switchPage('history', $event)" @detail="action(() => loadDetail($event))" @failed="action(() => loadDetail($event, 1, false, 'failed'))" @recall="askBatchRecall" />
       <ScoreLedger v-else-if="page === 'ledger' && can('ledgers.read')" :key="`${user.role}:${user.ledger_scope}:${user.ledger_department_ids.join(',')}:${user.permissions.join(',')}`" :current-month="month" :can-export="can('ledgers.export')" />
       <PermissionsPanel v-else-if="page === 'admin' && user.can_manage" :directory="directory" :user="user" :busy="busy || loadingPage" @synced="switchPage('admin')" @changed="permissionsChanged" />
       <TableSyncPanel v-else-if="page === 'table-sync' && user.can_manage" />

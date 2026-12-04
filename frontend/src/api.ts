@@ -1,7 +1,8 @@
 let csrfToken = ''
 export function setCsrf(value: string) { csrfToken = value }
 export class ApiError extends Error { constructor(message: string, public status: number) { super(message) } }
-export async function api<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
+export async function api<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal,
+  { notifyOnForbidden = true } = {}): Promise<T> {
   const timeout = AbortSignal.timeout(20_000)
   const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
   try {
@@ -12,7 +13,9 @@ export async function api<T>(path: string, method = 'GET', body?: unknown, signa
     })
     const data = await response.json().catch(e => { if (requestSignal.aborted) throw e; return {} })
     if (!response.ok) {
-      if (response.status === 403 && path !== '/auth/me') window.dispatchEvent(new Event('permissions-denied'))
+      if (response.status === 403 && notifyOnForbidden && !requestSignal.aborted && path !== '/auth/me') {
+        window.dispatchEvent(new Event('permissions-denied'))
+      }
       const detail = Array.isArray(data.detail) ? data.detail.map((d: { msg: string }) => d.msg).join('；') : data.detail
       throw new ApiError(detail || '请求失败，请稍后重试', response.status)
     }

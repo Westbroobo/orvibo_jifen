@@ -1,6 +1,7 @@
 from collections import Counter
 from contextlib import contextmanager
 from datetime import timedelta
+import re
 
 import pytest
 from fastapi import HTTPException
@@ -45,6 +46,31 @@ def test_history_query_count_does_not_grow_with_batches_or_scored_people(client,
     assert len(page_queries) == len(first_queries)
     assert not any(Balance.__tablename__ in sql for sql in page_queries)
     assert all(item["statuses"] == {"pending": item["message_count"]} for item in result["items"])
+
+
+def test_history_projects_people_in_snapshot_order_and_preserves_historical_avatars(client, factory, settings, when, test_engine):
+    batch_id = submit(factory, settings, when, request(person_ids=["c", "a", "b"]))
+    with factory.begin() as db:
+        batch = db.get(Batch, batch_id)
+        by_id = {row["person"]["id"]: row for row in batch.snapshot["rows"]}
+        rows = [by_id[id_] for id_ in ("c", "a", "b")]
+        for row in rows:
+            person = row["person"]
+            person["name"] = "归档-" + person["id"]
+            person["avatar_url"] = "old/" + person["id"]
+        del rows[1]["person"]["avatar_url"]
+        db.get(Employee, "b").avatar_url = "current/b"
+        batch.snapshot = {**batch.snapshot, "rows": list(rows), "recipients": [{"large": "x" * 131072}]}
+    login(client, factory)
+    with select_statements(test_engine) as queries:
+        response = client.get("/api/adjustments")
+    assert response.status_code == 200
+    item = response.json()["items"][0]
+    assert item["names"] == ["归档-c", "归档-a", "归档-b"]
+    assert [p["avatar_url"] for p in item["people"]] == ["old/c", "", "current/b"]
+    assert any("JSON_TABLE" in sql for sql in queries)
+    full_snapshot_column = re.compile(r"(SELECT|,)\s+orvibo_jifen_batches\.snapshot\s*(,|AS\b|FROM\b)", re.I)
+    assert not any(full_snapshot_column.search(sql) for sql in queries)
 
 
 def test_score_results_fetches_balances_together_and_preserves_values(factory, settings, when, test_engine):

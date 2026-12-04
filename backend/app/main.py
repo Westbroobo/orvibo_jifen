@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import bindparam, func, select, text
 
 from . import auth
 from .adjustments import commit_preview, create_preview, month_at
@@ -111,6 +111,33 @@ def accessible_batch(db, batch_id, user):
     return batch
 
 
+def history_people(db, batch_ids):
+    # Preserve snapshot order and names, including people whose directory record is gone.
+    if db.get_bind().dialect.name == "sqlite":
+        people_source = """
+            SELECT b.id AS batch_id, p.key AS position, json_extract(p.value, '$.person.id') AS person_id,
+                   json_extract(p.value, '$.person.name') AS name, json_extract(p.value, '$.person.avatar_url') AS avatar
+            FROM orvibo_jifen_batches b JOIN json_each(b.snapshot, '$.rows') p
+            WHERE b.id IN :ids"""
+    else:
+        people_source = """
+            SELECT b.id AS batch_id, p.position, p.person_id COLLATE utf8mb4_unicode_ci AS person_id,
+                   p.name, p.avatar
+            FROM orvibo_jifen_batches b JOIN JSON_TABLE(b.snapshot, '$.rows[*]' COLUMNS (
+                position FOR ORDINALITY, person_id VARCHAR(36) PATH '$.person.id',
+                name TEXT PATH '$.person.name', avatar TEXT PATH '$.person.avatar_url'
+            )) p ON TRUE WHERE b.id IN :ids"""
+    query = text(f"""
+        SELECT p.batch_id, p.position, p.person_id, p.name,
+               COALESCE(NULLIF(e.avatar_url, ''), p.avatar, '') AS avatar_url
+        FROM ({people_source}) p LEFT JOIN orvibo_jifen_employees e ON e.id = p.person_id
+    """).bindparams(bindparam("ids", expanding=True))
+    grouped = {id_: [] for id_ in batch_ids}
+    for row in db.execute(query, {"ids": batch_ids}):
+        grouped[row.batch_id].append((row.position, {"id": row.person_id, "name": row.name, "avatar_url": row.avatar_url}))
+    return {id_: [person for _, person in sorted(rows, key=lambda pair: pair[0])] for id_, rows in grouped.items()}
+
+
 @app.get("/api/adjustments")
 def history(page: int = Query(1, ge=1), user=Depends(auth.permission("history.read")), db=Depends(get_db)):
     statement = select(Batch.id)
@@ -119,25 +146,27 @@ def history(page: int = Query(1, ge=1), user=Depends(auth.permission("history.re
     total = db.scalar(select(func.count()).select_from(statement.subquery()))
     # Sort only IDs: including large JSON snapshots can exhaust MySQL's sort buffer.
     batch_ids = db.scalars(statement.order_by(Batch.created_at.desc(), Batch.id).offset((page - 1) * 20).limit(20)).all()
-    batches_by_id = {batch.id: batch for batch in db.scalars(select(Batch).where(Batch.id.in_(batch_ids)))} if batch_ids else {}
-    batches = [batches_by_id[batch_id] for batch_id in batch_ids if batch_id in batches_by_id]
-    employee_ids = {batch.operator_id for batch in batches}
-    employee_ids.update(row["person"]["id"] for batch in batches for row in batch.snapshot["rows"])
-    avatars = dict(db.execute(select(Employee.id, Employee.avatar_url).where(Employee.id.in_(employee_ids))).all()) if employee_ids else {}
+    if not batch_ids:
+        return {"items": [], "total": total, "page": page}
+    headers = select(Batch.id, Batch.operator_id, Batch.month, Batch.delta, Batch.reason, Batch.created_at,
+                     Batch.snapshot["operator_name"].as_string().label("operator_name"),
+                     Batch.snapshot["message_count"].as_integer().label("message_count"), Employee.avatar_url
+                     ).outerjoin(Employee, Employee.id == Batch.operator_id).where(Batch.id.in_(batch_ids))
+    batches = {row.id: row for row in db.execute(headers)}
+    people_by_batch = history_people(db, batch_ids)
     result = []
     when = now_utc()
     summaries = batch_summaries(db, batch_ids, when)
     granted = set(function_permissions(db, user))
-    for batch in batches:
-        summary = summaries[batch.id]
-        people = [{"id": row["person"]["id"], "name": row["person"]["name"],
-                   "avatar_url": avatars.get(row["person"]["id"]) or row["person"].get("avatar_url", "")}
-                  for row in batch.snapshot["rows"]]
+    for batch_id in batch_ids:
+        batch = batches[batch_id]
+        summary = summaries[batch_id]
+        people = people_by_batch[batch_id]
         result.append({"id": batch.id, "month": batch.month, "delta": batch.delta, "reason": batch.reason,
-                       "created_at": batch.created_at.isoformat() + "Z", "operator_name": batch.snapshot["operator_name"],
-                       "operator_avatar_url": avatars.get(batch.operator_id) or "",
+                       "created_at": batch.created_at.isoformat() + "Z", "operator_name": batch.operator_name,
+                       "operator_avatar_url": batch.avatar_url or "",
                        "people": people, "names": [person["name"] for person in people],
-                       "message_count": batch.snapshot["message_count"], "statuses": summary["delivery_statuses"],
+                       "message_count": batch.message_count, "statuses": summary["delivery_statuses"],
                        "recall_statuses": summary["statuses"], "recall_available": summary["available"],
                        "cancelled_scores": summary["cancelled_scores"],
                        "can_recall": can_operate_batch(db, user, batch, "history.recall", granted=granted),
